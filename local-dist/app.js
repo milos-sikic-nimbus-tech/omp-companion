@@ -965,6 +965,7 @@
     fitComposer(input);
     railObserver.disconnect(); railObserver.observe($('#scroller')); railObserver.observe($('#thread'));
     stickObserver.disconnect(); stickObserver.observe($('#scroller'));
+    anchorObserver.disconnect(); anchorObserver.observe($('#thread'));
     S.reading = false; scrollStuck = true; fitStack();
     ghostObserver.disconnect(); ghostObserver.observe(input);
     if (c.kind === 'native') loadPreview(c.file);
@@ -1260,6 +1261,55 @@
   let thumbDown = false, userUpAt = 0, gestureAt = 0, lastTop = 0;
   const userScrolling = () => thumbDown || Date.now() - userUpAt < 1200;
   const stickObserver = new ResizeObserver(() => { const sc = $('#scroller'); if (sc && scrollStuck && !userScrolling()) sc.scrollTop = sc.scrollHeight; });
+  // What is read stays put while parts above it take their real heights. An off-screen part is a placeholder
+  // (content-visibility, app.css) until it nears the viewport. Chromium renders it ahead of the viewport and anchors the
+  // scroll itself; Firefox and WebKit render it only once it reaches the top edge, where it pushes the text below it down
+  // the screen (and WebKit stops anchoring altogether while the page holds a size container laid out after the thread).
+  // So the first rendered element at the scroller's top edge is remembered (held) and put back where it belongs: after
+  // a scroll (scrolled) where the scroll alone would have taken it, after a thread resize where it was.
+  let held = null;
+  const anchorObserver = new ResizeObserver(() => holdAnchor($('#scroller'), false));
+  function holdAnchor(sc, scrolled) {
+    const th = $('#thread');
+    if (!sc || !th) return;
+    const edge = sc.getBoundingClientRect().top, a = held;
+    let rest = 0; // what a scroll in whole pixels left over, carried to the next call
+    if (a?.el.isConnected) {
+      const moved = a.el.getBoundingClientRect().top - edge - a.y, by = sc.scrollTop - a.top;
+      // Not held: after a scroll of a screen or more (nothing that was read is left), at the very bottom (the app pins
+      // the thread there and the browser clamps it), and on a resize when the offset changed with no scroll event yet
+      // (the app placed the thread, or the browser anchored or clamped it). Unmoved by a scroll, the browser anchored it.
+      if (scrolled ? Math.abs(by) < sc.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight >= 1 : Math.abs(by) < 1) {
+        rest = scrolled && Math.abs(moved) >= 1 ? moved + by : moved;
+        if (Math.abs(rest) >= 1) { const top = sc.scrollTop; sc.scrollBy(0, rest); rest -= sc.scrollTop - top; if (Math.abs(rest) >= 1) rest = 0; }
+      }
+    }
+    const kids = th.children;
+    let lo = 0, hi = kids.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (kids[m].getBoundingClientRect().bottom > edge) hi = m; else lo = m + 1; }
+    while (kids[lo]?.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true }) === false) lo++; // still a placeholder
+    let el = kids[lo];
+    for (let depth = 0, c; el && depth < 3 && (c = [...el.children].find(n => n.getBoundingClientRect().bottom > edge)); depth++) el = c;
+    held = el ? { el, y: el.getBoundingClientRect().top - edge - rest, top: sc.scrollTop } : null;
+  }
+  // A scroll written by a script ends a scroll in flight in WebKit (a keyboard scroll stops short), so placeholders get
+  // their parts' real heights before they are scrolled to: a few at a time from the latest part up, each rendered once to
+  // be measured. A part the browser has rendered itself keeps the size the browser remembers (the auto keyword). The
+  // place is held at once, not in the observer: scrolled later, the frame would first render the parts shown meanwhile.
+  let measuring = 0;
+  const measureSoon = () => { measuring ||= setTimeout(measureParts, 40); };
+  function measureParts() {
+    measuring = 0;
+    const sc = $('#scroller'), batch = [];
+    for (let n = $('#thread')?.lastElementChild; n && batch.length < 12; n = n.previousElementSibling) if (!n.style.containIntrinsicHeight && n.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true }) === false) batch.push(n);
+    if (!batch.length) return;
+    holdAnchor(sc, true);
+    for (const n of batch) n.style.contentVisibility = 'visible';
+    const heights = batch.map(n => { const cs = getComputedStyle(n); return n.getBoundingClientRect().height - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - parseFloat(cs.borderTopWidth) - parseFloat(cs.borderBottomWidth); });
+    batch.forEach((n, i) => { n.style.contentVisibility = ''; n.style.containIntrinsicHeight = `auto ${heights[i]}px`; });
+    holdAnchor(sc, false);
+    measureSoon();
+  }
 
   const previewLoading = new Set();
   async function loadPreview(file) {
@@ -3234,10 +3284,16 @@
   let savedScroll = null;
   try { const v = JSON.parse(sessionStorage.getItem(SCROLL_KEY)); if (v && typeof v.owner === 'string' && Date.now() - v.at < 3600e3) savedScroll = v; } catch {}
   const savedWindow = owner => savedScroll?.owner === owner && typeof savedScroll.start === 'string' ? { start: savedScroll.start, pinned: !!savedScroll.pinned } : {};
+  // The first part on screen and its offset from the scroller's top edge: a place that holds whatever the heights above
+  // it are (placeholders after a reload, real ones once measured), which a scroll offset alone does not.
+  function placeOf(sc, th) {
+    const top = sc.getBoundingClientRect().top, i = [...th.children].findIndex(n => n.getBoundingClientRect().bottom > top);
+    return i < 0 ? null : { i, part: th._parts?.[i]?.[0], y: th.children[i].getBoundingClientRect().top - top };
+  }
   function saveScroll() {
     const sc = $('#scroller');
     if (!sc || threadWin.owner == null || !$('#thread')?.children.length) return;
-    try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify({ owner: threadWin.owner, start: threadWin.start, pinned: threadWin.pinned, top: sc.scrollTop, bottom: sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160, at: Date.now() })); } catch {}
+    try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify({ owner: threadWin.owner, start: threadWin.start, pinned: threadWin.pinned, ...placeOf(sc, $('#thread')), top: sc.scrollTop, bottom: sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160, at: Date.now() })); } catch {}
   }
   // True when it put the thread back where it was read (not at the bottom); only the first thread rendered may use it.
   function restoreScroll(owner, sc) {
@@ -3245,7 +3301,7 @@
     savedScroll = null;
     if (!v || v.owner !== owner) return false;
     if (v.bottom || !(v.top >= 0)) return false;
-    sc.scrollTop = v.top; userUpAt = Date.now();
+    restorePlace(v);
     return true;
   }
   // Where each view was left while reading above its end (view → its first part on screen and that part's offset), so coming
@@ -3255,9 +3311,9 @@
     const sc = $('#scroller'), th = $('#thread');
     if (sc?.getBoundingClientRect && th?.children.length && threadWin.view === view) {
       readPlaces.delete(view);
-      const top = sc.getBoundingClientRect().top, i = [...th.children].findIndex(n => n.getBoundingClientRect().bottom > top);
-      if (i >= 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight >= 160) {
-        readPlaces.set(view, { i, part: th._parts?.[i]?.[0], y: th.children[i].getBoundingClientRect().top - top, top: sc.scrollTop, start: threadWin.start, pinned: threadWin.pinned });
+      const place = placeOf(sc, th);
+      if (place && sc.scrollHeight - sc.scrollTop - sc.clientHeight >= 160) {
+        readPlaces.set(view, { ...place, top: sc.scrollTop, start: threadWin.start, pinned: threadWin.pinned });
         trim(readPlaces, 50);
       }
     }
@@ -3434,7 +3490,7 @@
     if (fresh && S.editSteer) { if (fresh !== draft) fresh.value = S.editSteer.text; if (focused || S.editSteer.focus) { fresh.focus(); if (S.editSteer.focus) fresh.setSelectionRange(fresh.value.length, fresh.value.length); S.editSteer.focus = false; } }
     if (place) restorePlace(place);
     else if (!restoreScroll(ownerId, scroller) && nearBottom) scroller.scrollTop = scroller.scrollHeight;
-    syncReading();
+    syncReading(); measureSoon();
   }
 
   // ---------- prompt rail: one tick per user prompt, placed like a scrollbar annotation ----------
@@ -9720,6 +9776,7 @@
       const sc = e.target;
       // Moved up by a finger, its momentum or a wheel (not by a render trimming or growing the thread): the user's.
       if (sc.scrollTop < lastTop - 1 && (thumbDown || Date.now() - gestureAt < 1000)) userUpAt = Date.now();
+      holdAnchor(sc, true);
       lastTop = sc.scrollTop;
       scrollStuck = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 48; markPromptRail(); syncReading();
     }
