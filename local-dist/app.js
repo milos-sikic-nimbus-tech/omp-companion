@@ -742,6 +742,21 @@
     if (save && current().kind === 'settings') renderSettings();
     return f;
   }
+  // Text sizes (sidebar ≡ › Text and density): chat text, tables, code blocks, composer and tool calls, each a CSS
+  // variable app.css reads (default in px below, matching its fallback). boot.js applies saved sizes before paint.
+  const TEXT_SIZES = { chat: 20, table: 20, code: 20, composer: 18, tool: 13.5 };
+  const textSize = k => { const px = parseFloat(document.documentElement?.style?.getPropertyValue(`--${k}-fs`)); return px >= 10 && px <= 28 ? px : TEXT_SIZES[k]; };
+  function setTextSize(k, px, save = true) {
+    const def = TEXT_SIZES[k];
+    px = Math.round(Math.max(10, Math.min(28, Number(px) || def)) * 2) / 2;
+    const root = document.documentElement;
+    if (px === def) root?.style?.removeProperty(`--${k}-fs`); else root?.style?.setProperty(`--${k}-fs`, px + 'px');
+    const r = $('#fs-' + k), o = $(`#fs-${k}-out`);
+    if (r) { r.value = String(px); r.setAttribute('aria-valuetext', px + ' pixels'); }
+    if (o) o.textContent = px + 'px';
+    if (save) try { if (px === def) localStorage.removeItem('omp-fs-' + k); else localStorage.setItem('omp-fs-' + k, String(px)); } catch {}
+  }
+  function resetTextPrefs() { for (const k in TEXT_SIZES) setTextSize(k, TEXT_SIZES[k]); setFont('geist'); setDensity('compact'); }
   function setSpellcheck(on) {
     S.spellcheck = !!on;
     try { localStorage.setItem('omp-spellcheck', S.spellcheck ? '1' : '0'); } catch {}
@@ -8776,6 +8791,7 @@
   const closeMenu = m => {
     if (!m) return; m.classList.remove('open'); m.querySelector('[data-act="menu"]')?.setAttribute('aria-expanded', 'false');
     if (m.id === 'mathSize') document.querySelectorAll('[data-act="mathSize"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    if (m.id === 'textPrefs') $('#densityBtn')?.setAttribute('aria-expanded', 'false');
   };
   const closeMenus = () => document.querySelectorAll('.menu.open').forEach(closeMenu);
   const overlayOpen = () => !!(S.picker || $('#modal') || $('#lightbox'));
@@ -9094,6 +9110,16 @@
     const act = a.dataset.act, c = current();
     if (act === 'nav') { if (sideCollapsed() && !phone()) setSideCollapsed(false); else setNav(!$('#app').classList.contains('nav-open'), true); }
     else if (act === 'sideCollapse') setSideCollapsed(!sideCollapsed());
+    else if (act === 'textPrefs') {
+      const m = $('#textPrefs'), open = !m.classList.contains('open'); closeMenus();
+      if (open) {
+        m.classList.add('open'); $('#densityBtn')?.setAttribute('aria-expanded', 'true');
+        if ($('#app').classList.contains('nav-open')) setNav(false);
+        $('#fs-chat')?.focus({ preventScroll: true });
+      }
+    }
+    else if (act === 'textPrefsClose') closeMenus();
+    else if (act === 'textPrefsReset') resetTextPrefs();
     else if (act === 'help') openHelp();
     // Formula size sheet (sidebar Σ, or ⋯ › Formula size… on phones): the drawer closes so the thread's formulas show
     // behind it and grow with the slider.
@@ -9533,6 +9559,8 @@
   setMathScale(mathScale);
   $('#mathScale')?.addEventListener('input', e => setMathScale(e.target.value, true));
   $('#mathScaleReset')?.addEventListener('click', () => setMathScale(100, true));
+  $('#textPrefs')?.addEventListener('input', e => { const k = e.target.dataset?.textSize; if (k) setTextSize(k, e.target.value); });
+  for (const k in TEXT_SIZES) setTextSize(k, textSize(k), false);
   setFont(uiFont(), false);
   // Sidebar width: drag the right edge (or focus it and press ←/→); double-click resets. Saved in this browser.
   const SIDE_MIN = 220, SIDE_MAX = 520, SIDE_DEFAULT = 300;

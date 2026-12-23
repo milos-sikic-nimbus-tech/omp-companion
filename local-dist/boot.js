@@ -6,6 +6,10 @@ try {
   if (t === 'light' || t === 'dark' || t === 'lavender') root.dataset.theme = t;
   root.dataset.density = localStorage.getItem('omp-density') === 'comfortable' ? 'comfortable' : 'compact';
   if (localStorage.getItem('omp-font') === 'lexend') root.dataset.font = 'lexend';
+  for (const k of ['chat', 'table', 'code', 'composer', 'tool']) {
+    const px = Number(localStorage.getItem('omp-fs-' + k));
+    if (px >= 10 && px <= 28) root.style.setProperty(`--${k}-fs`, px + 'px');
+  }
   const w = Number(localStorage.getItem('omp-side-w'));
   if (w >= 220 && w <= 520) root.style.setProperty('--side-w', w + 'px');
   if (localStorage.getItem('omp-side-collapsed') === '1') root.classList.add('side-collapsed');

@@ -696,7 +696,7 @@ test('phones: markdown table cells wrap between words and keep a minimum width; 
     '.md th,.md td{padding:7px 12px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}',
     '.md th{background:var(--card);font-weight:650}',
   ], 'desktop cells keep their rules and get no wrapping override');
-  assert.deepEqual(rulesFor(/^\.md table$/, top).map(r => r.body), ['border-collapse:collapse;width:100%;font-size:13.5px']);
+  assert.deepEqual(rulesFor(/^\.md table$/, top).map(r => r.body), ['border-collapse:collapse;width:100%;font-size:var(--table-fs,20px)']);
 });
 
 test('the compact touch sidebar and plan bar live only inside touch/narrow media queries', () => {
