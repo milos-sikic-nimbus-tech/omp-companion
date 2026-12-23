@@ -728,6 +728,20 @@
     if (save && current().kind === 'settings') renderSettings();
     return d;
   }
+  // Font: Geist (the default) or Lexend for chat and UI text; code stays JetBrains Mono. boot.js applies the saved one before paint.
+  const FONTS = { geist: 'Geist', lexend: 'Lexend' };
+  const uiFont = () => document.documentElement?.dataset?.font === 'lexend' ? 'lexend' : 'geist';
+  function setFont(f, save = true) {
+    f = f === 'lexend' ? 'lexend' : 'geist';
+    const root = document.documentElement;
+    if (root?.dataset) { if (f === 'geist') delete root.dataset.font; else root.dataset.font = f; }
+    if (save) try { localStorage.setItem('omp-font', f); } catch {}
+    // Diagrams measure their labels in the body font: draw them again in the new one.
+    if (save && diagramCache.size) { diagramCache.clear(); rerenderMarkup(); }
+    document.querySelectorAll('button[data-font]').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.font === f)); b.classList.toggle('on', b.dataset.font === f); });
+    if (save && current().kind === 'settings') renderSettings();
+    return f;
+  }
   function setSpellcheck(on) {
     S.spellcheck = !!on;
     try { localStorage.setItem('omp-spellcheck', S.spellcheck ? '1' : '0'); } catch {}
@@ -7978,6 +7992,8 @@
         <div class="set-ctl"><select data-editor aria-labelledby="dash-editor-name">${EDITOR_LABELS.map(([v, t]) => `<option value="${v}" ${v === ed ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div></div>` : '',
       rowShown('dashboard Density compact comfortable rows spacing layout this device', density() !== 'compact') ? `<div class="set-row ${density() !== 'compact' ? 'mod' : ''}"><div class="set-info"><div class="set-name" id="dash-density-name">Density${density() !== 'compact' ? '<span class="tag mod">changed</span>' : ''}</div><div class="set-desc">How tightly session rows, bars and settings rows are spaced. Saved on this device.</div>${density() !== 'compact' ? '<div class="set-def">Default: <code>Compact</code></div>' : ''}</div>
         <div class="set-ctl"><span class="seg sm" role="group" aria-labelledby="dash-density-name">${['compact', 'comfortable'].map(d => `<button type="button" data-density="${d}" class="${density() === d ? 'on' : ''}" aria-pressed="${density() === d}">${d === 'compact' ? 'Compact' : 'Comfortable'}</button>`).join('')}</span></div></div>` : '',
+      rowShown('dashboard Font typeface geist lexend readability text this device', uiFont() !== 'geist') ? `<div class="set-row ${uiFont() !== 'geist' ? 'mod' : ''}"><div class="set-info"><div class="set-name" id="dash-font-name">Font${uiFont() !== 'geist' ? '<span class="tag mod">changed</span>' : ''}</div><div class="set-desc">Typeface for chat and interface text. Lexend is wider and designed for easier reading; code keeps its monospace font. Saved on this device.</div>${uiFont() !== 'geist' ? '<div class="set-def">Default: <code>Geist</code></div>' : ''}</div>
+        <div class="set-ctl"><span class="seg sm" role="group" aria-labelledby="dash-font-name">${Object.entries(FONTS).map(([f, name]) => `<button type="button" data-font="${f}" class="${uiFont() === f ? 'on' : ''}" aria-pressed="${uiFont() === f}">${name}</button>`).join('')}</span></div></div>` : '',
       rowShown('dashboard Spell check prompts composer red underlines squiggles typing this device', S.spellcheck) ? `<div class="set-row ${S.spellcheck ? 'mod' : ''}"><div class="set-info"><div class="set-name" id="dash-spell-name">Spell check in prompts${S.spellcheck ? '<span class="tag mod">changed</span>' : ''}</div><div class="set-desc">Browser spell-check underlines in the composer, the New session prompt and the steer, queued-message and handoff boxes. Off by default: prompts are full of paths and identifiers it marks as errors. Saved on this device.</div>${S.spellcheck ? '<div class="set-def">Default: <code>Off</code></div>' : ''}</div>
         <div class="set-ctl"><span class="seg sm" role="group" aria-labelledby="dash-spell-name">${[false, true].map(on => `<button type="button" data-spellcheck="${on}" class="${S.spellcheck === on ? 'on' : ''}" aria-pressed="${S.spellcheck === on}">${on ? 'On' : 'Off'}</button>`).join('')}</span></div></div>` : '',
       rowShown('dashboard Pair iOS app mobile phone iphone qr code tailscale omp://connect pairing link companion', false) ? `<div class="set-row"><div class="set-info"><div class="set-name" id="dash-pair-ios-name">Pair iOS app</div><div class="set-desc">Show a QR code and <code>omp://connect</code> pairing link for the native OMP Companion iOS app over Tailscale.</div></div>
@@ -9055,6 +9071,8 @@
     if (ef) { setEngineFilter(ef.dataset.engineFilter); return; }
     const dn = t.closest('button[data-density]');
     if (dn) { setDensity(dn.dataset.density); return; }
+    const fp = t.closest('button[data-font]');
+    if (fp) { setFont(fp.dataset.font); return; }
     const sp = t.closest('button[data-spellcheck]');
     if (sp) { setSpellcheck(sp.dataset.spellcheck === 'true'); return; }
     const ep = t.closest('[data-engine-pick]');
@@ -9402,6 +9420,7 @@
       { label: 'Open Screen', keywords: 'remote desktop control page', run: go('#/screen') },
       { label: `Theme: ${THEMES[THEMES[theme] ? theme : 'system'][0].slice(7)}, switch`, keywords: 'theme dark light system appearance toggle', run: cycleTheme },
       { label: `Density: ${density()}, switch to ${density() === 'compact' ? 'comfortable' : 'compact'}`, keywords: 'density compact comfortable spacing rows', run: () => setDensity(density() === 'compact' ? 'comfortable' : 'compact') },
+      { label: `Font: ${FONTS[uiFont()]}, switch to ${uiFont() === 'geist' ? 'Lexend' : 'Geist'}`, keywords: 'font typeface geist lexend readability', run: () => setFont(uiFont() === 'geist' ? 'lexend' : 'geist') },
       ...(phone() ? [] : [{ label: sideCollapsed() ? 'Show sidebar' : 'Hide sidebar', keywords: 'sidebar collapse expand toggle fold', run: () => setSideCollapsed(!sideCollapsed()) }]),
       { label: 'Keyboard shortcuts', keywords: 'help keys hotkeys', kbd: '?', run: openHelp },
     ];
@@ -9514,6 +9533,7 @@
   setMathScale(mathScale);
   $('#mathScale')?.addEventListener('input', e => setMathScale(e.target.value, true));
   $('#mathScaleReset')?.addEventListener('click', () => setMathScale(100, true));
+  setFont(uiFont(), false);
   // Sidebar width: drag the right edge (or focus it and press ←/→); double-click resets. Saved in this browser.
   const SIDE_MIN = 220, SIDE_MAX = 520, SIDE_DEFAULT = 300;
   function setSideWidth(w, save) {

@@ -5,6 +5,7 @@ try {
   const t = localStorage.getItem('omp-theme');
   if (t === 'light' || t === 'dark' || t === 'lavender') root.dataset.theme = t;
   root.dataset.density = localStorage.getItem('omp-density') === 'comfortable' ? 'comfortable' : 'compact';
+  if (localStorage.getItem('omp-font') === 'lexend') root.dataset.font = 'lexend';
   const w = Number(localStorage.getItem('omp-side-w'));
   if (w >= 220 && w <= 520) root.style.setProperty('--side-w', w + 'px');
   if (localStorage.getItem('omp-side-collapsed') === '1') root.classList.add('side-collapsed');
