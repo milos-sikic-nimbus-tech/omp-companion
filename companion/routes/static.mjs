@@ -47,6 +47,9 @@ export function createStatic(ctx){
      // KaTeX loads the first time a message has math (app.js); its files' versions ride along, so it is cached for good too.
      const k=await Promise.all(KATEX.map(n=>staticFile(path.join(root,n)).then(x=>x.hash,()=>'')));
      if(k.some(Boolean))html=html.replace('</head>',`<meta name="omp-katex" content="${k.join(' ')}"/>\n</head>`);
+     // Mermaid likewise, the first time a message has a ```mermaid block.
+     const mm=await staticFile(path.join(root,'vendor/mermaid/mermaid.min.js')).then(x=>x.hash,()=>'');
+     if(mm)html=html.replace('</head>',`<meta name="omp-mermaid" content="${mm}"/>\n</head>`);
      if(exposeToken)html=html.replace('</head>',`<meta name="omp-token" content="${token}"/>\n</head>`);
      // The desktop app shows native notifications for this machine, so pages opened here skip the browser's own.
      if(options.desktop&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))html=html.replace('</head>','<meta name="omp-desktop" content="1"/>\n</head>');

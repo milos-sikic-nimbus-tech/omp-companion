@@ -499,6 +499,28 @@ test('math renders with KaTeX once it loads lazily, and as its source until then
   assert.doesNotMatch(html, /href="javascript/, '\\href stays inert');
 });
 
+test('a ```mermaid block shows as code until Mermaid draws it; a rejected source stays code with the error', async () => {
+  const head = [];
+  const SEQ = 'sequenceDiagram\n  Alice->>Bob: Hi <b>&</b>';
+  const app = boot({ head, respond: stateOf(store([session('s1', [reply('m1', ['```mermaid', SEQ, '```', '', '```mermaid', 'nonsense', '```', '', '```mermaid', 'streaming'].join('\n'))])])) });
+  await flush();
+  let html = app.thread();
+  assert.equal((html.match(/<div class="codeblock">/g) || []).length, 3, 'all code before Mermaid loads');
+  assert.deepEqual(head.map(e => e.src), ['/vendor/mermaid/mermaid.min.js'], 'loaded once, for two closed blocks');
+  const rendered = [];
+  app.ctx.mermaid = {
+    initialize(cfg) { assert.equal(cfg.securityLevel, 'strict'); this.theme = cfg.theme; },
+    async render(id, src) { rendered.push(src); if (src === 'nonsense') throw new Error('No diagram type detected'); return { svg: `<svg id="${id}" data-theme="${this.theme}"></svg>` }; },
+  };
+  head[0].onload();
+  await flush();
+  html = app.thread();
+  assert.deepEqual(rendered, [SEQ, 'nonsense'], 'each closed block rendered once; the unclosed one never');
+  assert.match(html, /<div class="diagram-block" data-src="sequenceDiagram\n  Alice-&gt;&gt;Bob: Hi &lt;b&gt;&amp;&lt;\/b&gt;"><button type="button" class="copy" data-copy aria-label="Copy Mermaid source"><\/button><div class="diagram-scroll" role="button" tabindex="0" aria-label="Zoom diagram"><svg id="omp-diagram-1" data-theme="dark"><\/svg><\/div><\/div>/);
+  assert.match(html, /<span title="No diagram type detected">mermaid · diagram error<\/span>/);
+  assert.match(html, /<code>streaming<\/code>/, 'a block still streaming stays code');
+});
+
 test('math without KaTeX: nothing throws, prices and plain markdown stay as they were, an unclosed formula is text', async () => {
   const html = await renderReply(['Costs $5 and $10.', '', 'Streaming $$', '\\frac{a}{', '', 'and $x', '', '**bold** $$x$$ mid'].join('\n'));
   assert.match(html, /<p>Costs \$5 and \$10\.<\/p>/);

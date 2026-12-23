@@ -77,9 +77,7 @@
       .then(() => {
         // Copying a selection with formulas puts their TeX on the clipboard, as $…$ and $$…$$.
         add('script', { src: katexUrl('contrib/copy-tex.min.js', 2) }).catch(() => {});
-        // Markup rendered while KaTeX was missing shows source: drop every cache holding it and render the view again.
-        mathCache.clear(); mdCache.clear(); mdNew.length = 0; bodyCache.clear(); partSets.clear();
-        S.lastSig = ''; update(); showMathPreview();
+        rerenderMarkup(); showMathPreview();
       }, () => {
         // A failed load (offline phone, missing file) is tried again a minute later, up to 5 times, not on every render.
         els.forEach(el => el.remove?.());
@@ -107,6 +105,52 @@
     const h = tex2html(tex, true);
     return `<${tag} class="math-block${h == null ? ' pending' : ''}" data-tex="${esc(tex)}"><button type="button" class="copy" data-copy aria-label="Copy LaTeX source"></button><${tag} class="math-scroll" title="${esc(tex)}">${h ?? `<code class="math-src">${esc(tex)}</code>`}</${tag}></${tag}>`;
   };
+  // ---------- diagrams ----------
+  // Mermaid 12, vendored in local-dist/vendor/mermaid, loads the first time a message has a closed ```mermaid block. Its
+  // render is async: each source is drawn once per light/dark palette into diagramCache, then the thread renders again
+  // (as after KaTeX loads). Until then, when the script can't load, or when the source has an error, the block shows as code.
+  const mermaidV = document.querySelector?.('meta[name="omp-mermaid"]')?.content;
+  const MERMAID = '/vendor/mermaid/mermaid.min.js' + (mermaidV ? '?v=' + mermaidV : '');
+  const DIAGRAM_MAX = 50000; // longer sources stay code
+  const diagramCache = new Map(), diagramQueue = new Set();
+  let mermaidLoad = null, mermaidFailures = 0, diagramRun = null, diagramSeq = 0;
+  const isDark = () => { const t = document.documentElement?.dataset?.theme; return t ? t !== 'light' : !globalThis.matchMedia?.('(prefers-color-scheme: light)').matches; };
+  // Markup rendered before a diagram (or KaTeX) was ready holds the fallback: drop every cache holding it and render again.
+  function rerenderMarkup() { mathCache.clear(); mdCache.clear(); mdNew.length = 0; bodyCache.clear(); partSets.clear(); S.lastSig = ''; update(); }
+  function loadMermaid() {
+    if (mermaidLoad || !document.head || !document.createElement) return;
+    const el = Object.assign(document.createElement('script'), { src: MERMAID });
+    mermaidLoad = new Promise((ok, fail) => { el.onload = ok; el.onerror = fail; document.head.appendChild(el); })
+      .then(() => { if (!globalThis.mermaid) throw new Error('Mermaid did not load'); renderDiagrams(); })
+      .catch(() => { el.remove?.(); if (++mermaidFailures < 5) setTimeout(() => { mermaidLoad = null; if (diagramQueue.size) loadMermaid(); }, 60000); });
+  }
+  // One render at a time (Mermaid's renders share global config); a batch ends with one re-render of the thread.
+  function renderDiagrams() {
+    const m = globalThis.mermaid;
+    if (!m || diagramRun || !diagramQueue.size) return;
+    diagramRun = (async () => {
+      for (const key of diagramQueue) {
+        diagramQueue.delete(key);
+        const fontFamily = globalThis.getComputedStyle?.(document.body)?.fontFamily || 'sans-serif';
+        // strict: labels are sanitized and click handlers off, so a diagram can't run script or link out.
+        m.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: key[0] === 'D' ? 'dark' : 'default', fontFamily, themeVariables: { fontFamily } });
+        let v;
+        try { v = { svg: (await m.render('omp-diagram-' + ++diagramSeq, key.slice(1))).svg }; } catch (e) { v = { error: String(e?.message || e) }; }
+        diagramCache.set(key, v); trim(diagramCache, 300);
+      }
+    })().finally(() => { diagramRun = null; rerenderMarkup(); renderDiagrams(); });
+  }
+  // A closed ```mermaid block: { html } once drawn, { error } when Mermaid rejected it, {} while pending (shown as code).
+  function diagram(code) {
+    const src = code.trim();
+    if (!src || src.length > DIAGRAM_MAX) return {};
+    const key = (isDark() ? 'D' : 'L') + src, hit = diagramCache.get(key);
+    if (hit?.svg) return { html: `<div class="diagram-block" data-src="${esc(src)}"><button type="button" class="copy" data-copy aria-label="Copy Mermaid source"></button><div class="diagram-scroll" role="button" tabindex="0" aria-label="Zoom diagram">${hit.svg}</div></div>` };
+    if (hit) return hit;
+    diagramQueue.add(key);
+    if (globalThis.mermaid) renderDiagrams(); else loadMermaid();
+    return {};
+  }
   // ```latex and ```tex also hold whole documents and snippets that aren't formulas: those stay code blocks.
   const isFormula = (code, lang) => !!code.trim() && (/^math$/i.test(lang) || (!/\\(documentclass|usepackage|begin\s*\{document\})/.test(code) && !isMathError(tex2html(code.trim(), true) ?? '')));
   // $…$ and \(…\) inline, $$…$$ and \[…\] display, held like code spans so emphasis, links and escaping never reach inside.
@@ -226,7 +270,9 @@
         i++;
         const code = body.join('\n');
         if (closed && /^(math|latex|tex)$/i.test(lang) && isFormula(code, lang)) { out += mathBlock(code.trim()); continue; }
-        out += `<div class="codeblock"><div class="bar"><span>${esc(lang || 'text')}</span><button class="copy" data-copy>Copy</button></div><pre><code>${lang && !/^(text|txt|plain|plaintext|console|log|output)$/i.test(lang) ? highlight(code, lang) : esc(code)}</code></pre></div>`;
+        const dg = closed && /^mermaid$/i.test(lang) ? diagram(code) : {};
+        if (dg.html) { out += dg.html; continue; }
+        out += `<div class="codeblock"><div class="bar"><span${dg.error ? ` title="${esc(dg.error)}"` : ''}>${esc(lang || 'text')}${dg.error ? ' · diagram error' : ''}</span><button class="copy" data-copy>Copy</button></div><pre><code>${lang && !/^(text|txt|plain|plaintext|console|log|output)$/i.test(lang) ? highlight(code, lang) : esc(code)}</code></pre></div>`;
         continue;
       }
       if ((m = line.match(MATH_OPEN)) && (m = mathLines(lines, i, m, unclosed))) { out += mathBlock(m.tex); i = m.next; continue; }
@@ -474,7 +520,7 @@
   }
   // A code block's or display formula's Copy button: the code, or the formula's TeX source.
   // A Markdown table's button copies the table's source lines.
-  const copyBlock = btn => { const tb = btn.closest('.table-block'); if (tb) { copy(tb.dataset.md, 'Table copied'); return; } const m = btn.closest('.math-block'); if (m) copy(m.dataset.tex, 'LaTeX copied'); else copy(btn.closest('.codeblock').querySelector('code').textContent, 'Code copied'); };
+  const copyBlock = btn => { const tb = btn.closest('.table-block'); if (tb) { copy(tb.dataset.md, 'Table copied'); return; } const dg = btn.closest('.diagram-block'); if (dg) { copy(dg.dataset.src, 'Diagram source copied'); return; } const m = btn.closest('.math-block'); if (m) copy(m.dataset.tex, 'LaTeX copied'); else copy(btn.closest('.codeblock').querySelector('code').textContent, 'Code copied'); };
 
   // ---------- data model ----------
   const panelSessions = () => (S.store?.sessions || []).filter(s => !s.hidden);
@@ -9447,6 +9493,11 @@
   theme = applyTheme(theme);
   function cycleTheme() { const order = Object.keys(THEMES); theme = applyTheme(order[(order.indexOf(theme) + 1) % order.length]); try { localStorage.setItem('omp-theme', theme); } catch {} toast(THEMES[theme][0]); }
   $('#themeBtn')?.addEventListener('click', cycleTheme);
+  // Diagrams are drawn for one palette: a switch between light and dark (picked here, or the system's) draws them again.
+  let wasDark = isDark();
+  const themeChanged = () => { const d = isDark(); if (d !== wasDark) { wasDark = d; if (diagramCache.size) rerenderMarkup(); } };
+  $('#themeBtn')?.addEventListener('click', themeChanged);
+  globalThis.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', themeChanged);
   // Formula size: a slider in the sidebar footer (beside the theme toggle on phones) scales every rendered formula through
   // --math-scale, so nothing re-renders. Saved in this browser; the popover previews a formula at the chosen size.
   const MATH_PREVIEW = String.raw`f(t)=\dfrac{e^{t}-e^{-2t}}{t}`;
@@ -9539,7 +9590,7 @@
       thumb: img, src: img.currentSrc || img.src, fullId: d.full || '', attach: attach?.image || null,
       w: +d.w || (tool && +img.getAttribute('width')) || 0, h: +d.h || (tool && +img.getAttribute('height')) || 0,
       size: +d.size || (tool && toolImageBytes.get(tool)) || (attach ? Math.floor(attach.image.data.length * 3 / 4) : 0),
-      name: tool || attach ? img.alt : '', mime: attach?.image.mimeType || '',
+      name: tool || attach || img.dataset.diagram ? img.alt : '', mime: attach?.image.mimeType || '',
       file: img.closest('.tool-images')?.querySelector('[data-open-file]')?.dataset.openFile || '',
     };
   }
@@ -9638,7 +9689,7 @@
     const mime = it.mime || /^data:(image\/[\w+.-]+)/.exec(it.best || it.src)?.[1] || '', ext = it.fullId.split('.').pop() || IMAGE_EXT_OF[mime] || 'png';
     return `${(it.name || 'image').replace(/[\\/:*?"<>|]+/g, '-')}${L.items.length > 1 ? '-' + (L.items.indexOf(it) + 1) : ''}.${ext}`;
   }
-  const IMAGE_EXT_OF = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+  const IMAGE_EXT_OF = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg' };
   function lbMeta(L) {
     const it = L.items[L.i], w = it.pw || it.w || it.thumb.naturalWidth, h = it.ph || it.h || it.thumb.naturalHeight;
     const state = it.state === 'loading' ? 'Loading full size…' : it.state === 'gone' ? 'Preview only: the full image is no longer stored' : it.state === 'failed' ? 'Preview only: the full image could not load' : '';
@@ -9875,8 +9926,25 @@
     else return false;
     return true;
   }
+  // A Mermaid diagram opens in the lightbox as an SVG image at twice its drawn size, so it fits the window and stays sharp
+  // at every zoom. Selecting its text still works: a drag that leaves a selection doesn't open it.
+  function openDiagram(box) {
+    const svg = box.querySelector('svg'), vb = svg?.viewBox?.baseVal;
+    // Annotate mode: a click or drag on the diagram selects its labels to comment on, so it doesn't open.
+    if (!vb?.width || String(getSelection?.() || '') || (S.annotate && annAllowed())) return;
+    const copy = svg.cloneNode(true);
+    copy.setAttribute('width', vb.width * 2); copy.setAttribute('height', vb.height * 2); copy.style.removeProperty('max-width');
+    copy.style.backgroundColor = getComputedStyle(document.body).backgroundColor; // the viewer's backdrop is dark in every theme
+    const img = new Image();
+    img.alt = 'Diagram'; img.dataset.diagram = '1';
+    img.onload = () => openLightbox(img);
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+  }
+  document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList?.contains('diagram-scroll')) { e.preventDefault(); openDiagram(e.target); } });
   document.addEventListener('click', e => {
     if (e.target.closest?.('#lightbox')) return; // its own controls (lbClick)
+    const dg = e.target.closest?.('.diagram-scroll');
+    if (dg) { openDiagram(dg); return; }
     const img = e.target.closest?.('.msg-image-btn, [data-lightbox]')?.querySelector('img') || e.target.closest?.('img.msg-image');
     if (!img) return;
     e.preventDefault(); e.stopPropagation();
