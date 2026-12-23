@@ -29,6 +29,7 @@
 - **Every session in one sidebar**, including ones started in a terminal: group by status or project, pin, search, archive, and jump to the next session that needs you (**Alt+J**). **Ctrl+K** opens the command palette; **?** lists every shortcut.
 - **Terminal sessions:** see which OMP sessions are open in a terminal, then **Take over** or **Hand back** without the two writing to the same file.
 - **Readable chat:** Markdown, code, LaTeX math, and tool calls and thinking folded into one activity summary.
+- **Annotate mode** (**⌘/Ctrl+Shift+A**): select chat text to comment on it, then send every comment at once, with or without a message.
 - **GitHub-style diffs** of what a session changed (its edits, the working tree or its commits), with per-file *Viewed* and line comments sent back as **Request changes**.
 - **Live plan and activity panel:** todos, subagents with live reasoning (steer or stop them), background jobs and advisor transcripts.
 - **Smart composer:** steer a running turn, queue follow-ups, attach images, PDFs and videos, switch model and reasoning level, fast mode, advisor, `/commands`, `!shell` and word autocomplete.

@@ -327,7 +327,7 @@
   try { S.expandAll = localStorage.getItem('omp-expand-activity') === '1'; S.diffMode = localStorage.getItem('omp-diff-mode') || ''; S.groupBy = localStorage.getItem('omp-group-by') || 'time'; S.finishedKind = localStorage.getItem('omp-finished-kind') || 'all'; } catch {}
   // Per-device UI memory: the status filter and the side panel's tab (sidebar width, folding, grouping, engine and
   // focus are kept beside their own setters).
-  try { const f = localStorage.getItem('omp-filter'); if (['all', 'active', 'panel', 'archived'].includes(f)) S.filter = f; const t = localStorage.getItem('omp-side-tab'); if (t === 'plan' || t === 'activity') S.sideTab = t; } catch {}
+  try { const f = localStorage.getItem('omp-filter'); if (['all', 'active', 'panel', 'archived'].includes(f)) S.filter = f; const t = localStorage.getItem('omp-side-tab'); if (t === 'plan' || t === 'activity' || t === 'comments') S.sideTab = t; } catch {}
   S.advReviews = true; S.advImportant = false; S.advHidden = false;
   try { S.advReviews = localStorage.getItem('omp-adv-reviews') !== '0'; S.advImportant = localStorage.getItem('omp-adv-important') === '1'; S.advHidden = localStorage.getItem('omp-adv-hidden') === '1'; } catch {}
   // Phones: the composer shrinks to one row while OMP works (omp-compact-composer, on unless '0'); plugins hidden from the
@@ -908,7 +908,7 @@
         const id = prev.slice(8);
         if (S.store?.sessions.some(s => s.id === id && s._live)) void api(`/sessions/${encodeURIComponent(id)}/command?lean=1`, { type: 'stop_commands', run: 'live' }).catch(e => toast('Could not end live voice: ' + e.message, 'err'));
       }
-      S.view = view; S.lastSig = ''; S.sideCounts = null; S.slash = null; keepSpaceAccept();
+      S.view = view; S.lastSig = ''; S.sideCounts = null; S.slash = null; S.annEdit = null; annClose(); keepSpaceAccept();
       if (prev === 'screen:') leaveScreen();
       // Per-file caches only matter for recently viewed sessions; keep them bounded. The viewed preview moves to the newest end
       // first so the trim can't evict it, and a cached failure is dropped so it is fetched again.
@@ -946,6 +946,7 @@
         <div class="status-line" id="statusLine"></div>
         <div class="cli-bar" id="cliBar" hidden></div>
         <div class="slash" id="slash" role="listbox" aria-label="Slash commands" hidden></div>
+        <div class="ann-chip-row" id="annChip" hidden></div>
         <div class="composer">
           <div class="ghost" id="ghost" aria-hidden="true" hidden></div>
           <textarea id="input" rows="1" enterkeyhint="enter" aria-label="Message OMP" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-autocomplete="list" aria-controls="slash"${spell()}></textarea>
@@ -1169,7 +1170,7 @@
     if (!wrap || !input) return;
     const running = s && (s.status === 'running' || s.status === 'queued');
     const reply = phone() && !!s && !s._bash && (!running || S.compactComposer);
-    const draft = !!input.value.trim() || attached().length > 0;
+    const draft = !!input.value.trim() || attached().length > 0 || annList().length > 0;
     if (S.sending.has(S.view)) wrap._toolsOpen = false;
     const folded = reply && !wrap._toolsOpen;
     const mode = `${draft}${reply}${folded}`;
@@ -2573,7 +2574,7 @@
     const usage = `<button class="btn sm ghost" data-act="usage" title="Live provider quota for the selected model" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>`;
     const btn = [changesButton(s.messages || [], 's:' + s.id)];
     const side = sideButton();
-    if (!phone()) btn.push(side, usage);
+    if (!phone()) btn.push(side, live ? '' : annButton(), usage);
     const meta = metaHtml(p?.path || s.cwd, extra);
     const engine = cc ? claudeBadge() : ag ? agyBadge() : cx ? codexBadge() : ompBadge();
     const summary = phone() ? `<div class="session-state">${engine}${offlinePill() || state}${s.planMode?.enabled ? '<span>Read-only plan</span>' : ''}</div>` : meta;
@@ -2595,7 +2596,7 @@
           <button data-act="lastReply">Copy last reply</button>
           <button data-act="btwOpen">Ask a side question (/btw)…</button>
           <button data-act="newHere">New session in this folder</button>
-          ${phone() ? `${side ? '<button data-act="side">Background tasks and advisors</button>' : ''}<button data-act="usage" aria-haspopup="dialog">Provider usage</button>${s.planMode?.enabled ? `<button data-plan-review="${esc(s.id)}" ${S.planBusy.has(s.id) || !idle || s._task || s._bash ? 'disabled' : ''}>Reopen plan review</button>` : ''}` : ''}${phonePlanItem(s)}
+          ${phone() ? `${side ? '<button data-act="side">Background tasks and advisors</button>' : ''}${live ? '' : `<button data-act="annotate" aria-pressed="${S.annotate}">${S.annotate ? 'Stop annotating' : 'Annotate the chat'}</button>`}<button data-act="usage" aria-haspopup="dialog">Provider usage</button>${s.planMode?.enabled ? `<button data-plan-review="${esc(s.id)}" ${S.planBusy.has(s.id) || !idle || s._task || s._bash ? 'disabled' : ''}>Reopen plan review</button>` : ''}` : ''}${phonePlanItem(s)}
           ${phone() ? `<div class="session-details">${meta}</div>` : '<div class="menu-sep"></div>'}
           <!--mode-->
           ${menuGroup('Conversation', `
@@ -2660,7 +2661,7 @@
       const resume = id ? `cd "${cwd}" && claude --resume=${id}` : '', live = cliLiveOf(id);
       const html = `<button class="btn sm ghost menu-btn" data-act="nav" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button>
       <div class="title-block"><div class="title-line">${claudeBadge()}<h1 title="${esc(title)}">${esc(title)}</h1></div>${metaHtml(cwd, `${live ? liveBadge(live, true) + (live.name ? `<span title="The terminal session's name">In terminal: ${esc(live.name)}</span>` : '') : '<span class="pill">Claude Code history</span>'}${n?.model ? `<span>◆ ${esc(claudeModelLabel(n.model))}</span>` : ''}${count ? `<span>${esc(plural(count, '1 message', 'messages'))}</span>` : ''}${n ? `<span>last active ${esc(agoText(n.updatedAt))}</span>` : ''}${offlinePill()}${autoShutdownPill()}`)}</div>
-      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}<button class="btn sm ghost" data-act="usage" data-model="${esc(n?.model || '')}" title="Claude Code's quota windows, then OMP's anthropic report" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>
+      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}${live ? '' : annButton()}<button class="btn sm ghost" data-act="usage" data-model="${esc(n?.model || '')}" title="Claude Code's quota windows, then OMP's anthropic report" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>
         <button class="btn sm" data-act="newHere" aria-label="New session here">＋ <span class="lbl">New here</span></button>
         <div class="menu"><button class="btn sm ghost" data-act="menu" aria-label="More" aria-expanded="false">⋯</button><div class="menu-pop">
           ${live ? takeoverItems(live) + '<div class="menu-sep"></div>' : ''}<button data-act="resumeOnly">${live ? 'Add to panel (read-only while the terminal has it)' : 'Resume with Claude Code (add to panel)'}</button>
@@ -2680,7 +2681,7 @@
       const resume = id ? `cd "${cwd}" && agy --resume=${id}` : '', live = agyLiveOf(id);
       const html = `<button class="btn sm ghost menu-btn" data-act="nav" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button>
       <div class="title-block"><div class="title-line">${agyBadge()}<h1 title="${esc(title)}">${esc(title)}</h1></div>${metaHtml(cwd, `${live ? liveBadge(live, true) + (live.name ? `<span title="The terminal session's name">In terminal: ${esc(live.name)}</span>` : '') : '<span class="pill">Antigravity CLI history</span>'}${n?.model ? `<span>◆ ${esc(agyModelLabel(n.model))}</span>` : ''}${count ? `<span>${esc(plural(count, '1 message', 'messages'))}</span>` : ''}${n ? `<span>last active ${esc(agoText(n.updatedAt))}</span>` : ''}${offlinePill()}${autoShutdownPill()}`)}</div>
-      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}<button class="btn sm ghost" data-act="usage" data-engine="agy" data-model="${esc(n?.model || '')}" title="Antigravity CLI quotas" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>
+      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}${live ? '' : annButton()}<button class="btn sm ghost" data-act="usage" data-engine="agy" data-model="${esc(n?.model || '')}" title="Antigravity CLI quotas" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>
         <button class="btn sm" data-act="newHere" aria-label="New session here">＋ <span class="lbl">New here</span></button>
         <div class="menu"><button class="btn sm ghost" data-act="menu" aria-label="More" aria-expanded="false">⋯</button><div class="menu-pop">
           ${live ? takeoverItems(live) + '<div class="menu-sep"></div>' : ''}<button data-act="resumeOnly">${live ? 'Add to panel (read-only while the terminal has it)' : 'Resume with Antigravity CLI (add to panel)'}</button>
@@ -2699,7 +2700,7 @@
       const resume = id ? `cd "${cwd}" && codex resume ${id}` : '', live = codexLiveOf(id);
       const html = `<button class="btn sm ghost menu-btn" data-act="nav" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button>
       <div class="title-block"><div class="title-line">${codexBadge()}<h1 title="${esc(title)}">${esc(title)}</h1></div>${metaHtml(cwd, `${live ? liveBadge(live, true) : '<span class="pill">Codex CLI history</span>'}${n?.model ? `<span>◆ ${esc(codexModelLabel(n.model))}</span>` : ''}${count ? `<span>${esc(plural(count, '1 message', 'messages'))}</span>` : ''}${n ? `<span>last active ${esc(agoText(n.updatedAt))}</span>` : ''}${offlinePill()}${autoShutdownPill()}`)}</div>
-      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}<button class="btn sm ghost" data-act="usage" data-engine="codex" data-model="${esc(n?.model || '')}" title="Codex CLI's 5-hour and weekly limits" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>
+      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}${live ? '' : annButton()}<button class="btn sm ghost" data-act="usage" data-engine="codex" data-model="${esc(n?.model || '')}" title="Codex CLI's 5-hour and weekly limits" aria-label="Usage" aria-haspopup="dialog">◔ <span class="lbl">Usage</span></button>
         <button class="btn sm" data-act="newHere" aria-label="New session here">＋ <span class="lbl">New here</span></button>
         <div class="menu"><button class="btn sm ghost" data-act="menu" aria-label="More" aria-expanded="false">⋯</button><div class="menu-pop">
           ${live ? takeoverItems(live) + '<div class="menu-sep"></div>' : ''}<button data-act="resumeOnly">${live ? 'Add to panel (read-only while the terminal has it)' : 'Resume with Codex CLI (add to panel)'}</button>
@@ -2719,7 +2720,7 @@
     const cwd = n?.cwd || pv?.cwd || '', live = ompLiveOf(file);
     const html = `<button class="btn sm ghost menu-btn" data-act="nav" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button>
       <div class="title-block"><div class="title-line">${ompBadge()}<h1 title="${esc(title)}">${esc(title)}</h1></div>${metaHtml(cwd, `${live ? liveBadge(live, true) : '<span class="pill">OMP history</span>'}${forkedFrom(n)}${n?.model ? `<span>◆ ${esc(modelLabel(n.model, n.thinking))}</span>` : ''}${contextMeta(pv?.contextTokens, modelInfo(n?.model || pv?.model)?.contextWindow)}${n ? `<span>last active ${esc(agoText(n.updatedAt))}</span>` : ''}${offlinePill()}${autoShutdownPill()}`)}</div>
-      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}
+      <div class="actions">${live ? takeoverButton(live) : ''}${changesButton(pv?.messages || [], 'f:' + file)}${sideButton()}${live ? '' : annButton()}
         <button class="btn sm" data-act="newHere" aria-label="New session here">＋ <span class="lbl">New here</span></button>
         <div class="menu"><button class="btn sm ghost" data-act="menu" aria-label="More" aria-expanded="false">⋯</button><div class="menu-pop">
           ${live ? takeoverItems(live) + '<div class="menu-sep"></div>' : ''}<button data-act="resumeOnly">${live ? 'Add to panel (read-only while the terminal has it)' : 'Add to panel without a message'}</button>
@@ -3347,6 +3348,8 @@
     // Advisor reviews sort by time and can land after a running tool; the live tail is the last main-agent message. Steers OMP
     // hasn't read wait at the end of the thread, below the activity that is still streaming into the tail.
     const mainEnd = messages.findLastIndex(m => !m.adv && !unreadSteer(m) && !m.role?.startsWith('live-')), tail = messages[mainEnd];
+    // For chat comments: what is shown, and the reply still streaming in (not to be commented on).
+    S.threadMsgs = messages; S.liveKey = status === 'running' && tail?.role === 'assistant' ? 'msg:' + tail.id : '';
     const runningTools = messages.reduce((n, m) => n + (m.tool?.status === 'running' ? 1 : 0), 0);
     // Tool images can land on a finished row (a transcript reload) without any other change.
     const toolImages = messages.reduce((n, m) => n + (m.tool?.images?.length || 0), 0);
@@ -3844,6 +3847,137 @@
     finally { S.sending.delete(view); S.lastSig = ''; update(); }
   }
 
+  // ---------- chat comments (annotate mode) ----------
+  // Annotate mode (topbar ✎, Mod+Shift+A): selecting chat text opens a comment box instead of only selecting it. Comments wait
+  // in the side panel's Comments tab, per view (session or history file, in localStorage), until the next send carries them
+  // after the composer text. Text still streaming in can't be commented on.
+  S.annotate = loadLS('omp-annotate', {}).on === true;
+  S.annPop = null; // the open comment box: { view, quote, src, ref, pos, x, y, y2, text }
+  S.annEdit = null; // a card being edited: { id, text }
+  $('#app')?.classList.toggle('annotating', S.annotate);
+  const annAll = loadLS('omp-annotations', {});
+  const annView = () => /^(session|native):./.test(S.view) ? S.view : '';
+  const annList = (view = annView()) => view && annAll[view] || [];
+  const annSorted = list => [...list].sort((a, b) => a.pos - b.pos || a.at - b.at);
+  const annStore = () => { trimObj(annAll, 100); saveLS('omp-annotations', annAll); };
+  // A view whose composer only offers Take over (a terminal has the session) gets no annotate mode.
+  const viewLive = c => c.kind === 'native' ? liveOfRow(S.native.find(n => n.file === c.file) || S.previews.get(c.file)) : cliLiveOfSession(S.store?.sessions.find(x => x.id === c.id));
+  const annAllowed = () => !!annView() && !viewLive(current());
+  // Quotes go out on one line; a long one keeps its start and end.
+  const annQuote = q => { q = q.replace(/\s+/g, ' ').trim(); return q.length > 300 ? q.slice(0, 200).trimEnd() + ' … ' + q.slice(-90).trimStart() : q; };
+  const annMessage = (text, list) => [text, '## Comments on the chat\n\n' + annSorted(list).map((n, i) => `${i + 1}. On${n.src ? ` (${n.src})` : ''}: "${annQuote(n.quote)}"\n   > ${n.text.replace(/\n/g, '\n   > ')}`).join('\n\n')].filter(Boolean).join('\n\n');
+  const annButton = () => `<button class="btn sm ghost${S.annotate ? ' on' : ''}" data-act="annotate" aria-pressed="${S.annotate}" title="Annotate: select chat text to comment on it (${MOD}+Shift+A)" aria-label="Annotate mode"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg> <span class="lbl">Annotate</span></button>`;
+  function setAnnotate(on) {
+    S.annotate = on; saveLS('omp-annotate', { on });
+    $('#app')?.classList.toggle('annotating', on);
+    if (!on) annClose();
+    toast(on ? 'Annotate mode on: select chat text to comment on it' : 'Annotate mode off');
+    $('#topbar')._html = ''; update();
+  }
+  function annShowPanel() {
+    S.sideOpen = true; S.sideTab = 'comments';
+    try { localStorage.setItem('omp-side', '1'); localStorage.setItem('omp-side-tab', 'comments'); } catch {}
+    $('#topbar')._html = ''; update();
+  }
+  // The chat text the selection covers: null when it isn't chat text; live when any of it is still streaming in.
+  function annRange() {
+    const sel = document.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const r = sel.getRangeAt(0), el = n => n?.nodeType === 3 ? n.parentElement : n, thread = $('#thread');
+    const a = el(r.startContainer), b = el(r.endContainer);
+    if (!thread || !a || !b || !thread.contains(a) || !thread.contains(b) || a.closest('textarea, input')) return null;
+    const block = a.closest('.bubble, .row-body') || b.closest('.bubble, .row-body'), quote = String(sel).trim();
+    if (!block || !quote) return null;
+    const live = [...thread.querySelectorAll('.activity.live' + (S.liveKey ? `, [data-key="${CSS.escape(S.liveKey)}"]` : ''))].some(n => r.intersectsNode(n));
+    const row = block.closest('.row'), msg = !row && block.closest('[data-key]');
+    const id = row ? row.dataset.rid : msg?.dataset.key.startsWith('msg:') ? msg.dataset.key.slice(4) : '';
+    const m = id ? S.threadMsgs?.find(x => x.id === id) : null, idx = m ? S.threadMsgs.indexOf(m) : -1;
+    const src = !row ? '' : row.classList.contains('think') ? 'thinking' : 'tool output' + (m?.tool?.name ? ', ' + m.tool.name : '');
+    let off = 0;
+    try { const pre = document.createRange(); pre.setStart(block, 0); pre.setEnd(r.startContainer, r.startOffset); off = pre.toString().length; } catch {}
+    const box = r.getBoundingClientRect(), sc = $('#scroller'), top = sc.getBoundingClientRect().top - sc.scrollTop;
+    return { quote: quote.slice(0, 20000), src, live, ref: row ? 'rid:' + id : msg ? 'key:' + msg.dataset.key : '', pos: (idx < 0 ? 1e9 : idx) * 1e6 + off, x: box.left + box.width / 2, y: box.top - top, y2: box.bottom - top };
+  }
+  let annTimer = 0, annDown = false, annWarned = '';
+  function annCheck() {
+    if (!S.annotate || !annAllowed() || S.annPop?.text.trim()) return;
+    const got = annRange();
+    if (!got) return;
+    if (got.live) { if (annWarned !== got.quote) { annWarned = got.quote; toast('Wait for the reply to finish to annotate it.'); } return; }
+    annOpen({ view: S.view, ...got, text: '' });
+  }
+  const annSoon = ms => { clearTimeout(annTimer); annTimer = setTimeout(annCheck, ms); };
+  function annOpen(p) {
+    annClose();
+    S.annPop = p;
+    const f = document.createElement('form');
+    f.id = 'annPop'; f.className = 'ann-pop'; f.setAttribute('data-annform', '');
+    f.innerHTML = `<div class="ann-quote">${p.src ? `<span class="ann-src">${esc(p.src)}</span>` : ''}${esc(annQuote(p.quote))}</div><textarea name="note" rows="3" maxlength="20000" aria-label="Comment on the selected text" placeholder="Comment on the selected text"${spell()}></textarea><div class="question-actions"><button class="btn sm primary" type="submit">Add comment</button><button class="btn sm ghost" type="button" data-ann-cancel>Cancel</button></div>`;
+    document.body.appendChild(f);
+    annPlace();
+    f.querySelector('textarea')?.focus({ preventScroll: true });
+  }
+  function annClose() { S.annPop = null; $('#annPop')?.remove(); }
+  // Above the selection, below it when there is no room; held inside the chat while it scrolls.
+  function annPlace() {
+    const f = $('#annPop'), p = S.annPop, sc = $('#scroller');
+    if (!f || !p || !sc) return;
+    const box = sc.getBoundingClientRect(), w = Math.min(360, innerWidth - 24), h = f.offsetHeight || 150, base = box.top - sc.scrollTop;
+    const above = base + p.y - h - 8, lo = box.top + 4, hi = (box.bottom || innerHeight) - h - 4;
+    f.style.width = w + 'px';
+    f.style.left = Math.max(12, Math.min(p.x - w / 2, innerWidth - w - 12)) + 'px';
+    f.style.top = Math.max(lo, Math.min(above >= lo ? above : base + p.y2 + 8, hi)) + 'px';
+  }
+  function annAdd(form) {
+    const p = S.annPop, text = form.elements.note.value.trim();
+    if (!p || !text) return;
+    const list = annAll[p.view] ||= [];
+    list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), quote: p.quote, src: p.src, ref: p.ref, pos: p.pos, text, at: Date.now() });
+    delete annAll[p.view]; annAll[p.view] = list; annStore();
+    annClose(); document.getSelection?.()?.removeAllRanges?.();
+    if (list.length === 1) annShowPanel(); else update();
+  }
+  function annSaveEdit(form) {
+    const list = annList(), n = list.find(x => x.id === form.dataset.annedit), text = form.elements.note.value.trim();
+    S.annEdit = null;
+    if (n && text) n.text = text; else if (n) list.splice(list.indexOf(n), 1);
+    if (!list.length) delete annAll[S.view];
+    annStore(); update();
+  }
+  function annDelete(id) {
+    const list = annList(), n = list.find(x => x.id === id);
+    if (!n) return;
+    list.splice(list.indexOf(n), 1);
+    if (!list.length) delete annAll[S.view];
+    if (S.annEdit?.id === id) S.annEdit = null;
+    annStore(); update();
+  }
+  // After a send: only the comments it carried go, so one added meanwhile stays.
+  function annSent(view, sent) {
+    const ids = new Set(sent.map(n => n.id)), left = (annAll[view] || []).filter(n => !ids.has(n.id));
+    if (left.length) annAll[view] = left; else delete annAll[view];
+    annStore();
+  }
+  // A card's quote shows where it came from: the part is scrolled to and flashed, its activity group opened.
+  function annGo(id) {
+    const n = annList().find(x => x.id === id), [kind, v] = (n?.ref || '').split(/:(.*)/s);
+    const el = kind && $('#thread')?.querySelector(`[data-${kind === 'rid' ? 'rid' : 'key'}="${CSS.escape(v)}"]`);
+    if (!el) { toast("That part of the chat isn't shown right now."); return; }
+    for (let d = el; d && d.id !== 'thread'; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true;
+    if (innerWidth <= 1100) { S.sideOpen = false; $('#topbar')._html = ''; update(); }
+    el.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'center' });
+    el.classList.remove('ann-flash'); void el.offsetWidth; el.classList.add('ann-flash');
+    setTimeout(() => el.classList.remove('ann-flash'), 1600);
+  }
+  function annPanel() {
+    const list = annSorted(annList()), sending = S.sending.has(S.view);
+    const src = n => n.src ? `<span class="ann-src">${esc(n.src)}</span>` : '';
+    return `<div class="side-sec ann-list">${list.map(n => S.annEdit?.id === n.id
+      ? `<div class="ann-card"><div class="ann-quote">${src(n)}${esc(n.quote)}</div><form class="note-form" data-annedit="${esc(n.id)}"><textarea name="note" rows="3" maxlength="20000" aria-label="Edit comment"${spell()}>${esc(S.annEdit.text)}</textarea><div class="question-actions"><button class="btn sm primary" type="submit">Save</button><button class="btn sm ghost" type="button" data-ann-editcancel>Cancel</button></div></form></div>`
+      : `<div class="ann-card"><button type="button" class="ann-quote" data-ann-go="${esc(n.id)}" title="Show in the chat">${src(n)}${esc(n.quote)}</button><div class="ann-text">${esc(n.text)}</div><span class="ann-acts"><button class="btn sm ghost" data-ann-edit="${esc(n.id)}" aria-label="Edit comment" title="Edit">✎</button><button class="btn sm ghost" data-ann-del="${esc(n.id)}" aria-label="Delete comment" title="Delete">✕</button></span></div>`).join('')}</div>
+      <div class="ann-foot"><button class="btn sm primary" data-act="annSend" ${sending ? 'disabled' : ''} title="Send the comments, with the composer text if there is any">Send comments</button><button class="btn sm ghost" data-act="annClear">Clear all</button></div>`;
+  }
+
   // ---------- background tasks & plan (side panel) ----------
   function countTasks(s) {
     let total = 0, done = 0;
@@ -4048,13 +4182,13 @@
     const advisors = (e?.data?.subagents || []).filter(x => x.advisor);
     const running = jobs.filter(j => j.status === 'running');
     const finished = jobs.filter(j => j.status !== 'running').sort((a, b) => String(b.finishedAt || b.startedAt).localeCompare(String(a.finishedAt || a.startedAt)));
-    const { total, done } = countTasks(s);
+    const { total, done } = countTasks(s), anns = annList().length;
     // One source for the panel and its top-bar button (sideButton reads it right after): activity is anything the
     // Activity tab lists. A failed /background read keeps the last reply's jobs and the live registry's.
     const activity = !!(jobs.length || advisors.length);
-    S.sideCounts = { running: running.length, jobs: jobs.length, advisors: advisors.length, total, activity };
-    el.hidden = !(S.sideOpen && (total || activity));
-    const tab = total && S.sideTab === 'plan' ? 'plan' : 'activity';
+    S.sideCounts = { running: running.length, jobs: jobs.length, advisors: advisors.length, total, activity, anns };
+    el.hidden = !(S.sideOpen && (total || activity || anns));
+    const tab = sideShown();
     // Finished splits into subagents and background tasks (bash jobs): the filter shows one kind, All shows both as
     // separate groups. The filter only appears when both kinds are there.
     const finKinds = [['subagent', 'Subagents', finished.filter(j => j.type !== 'bash')], ['bash', 'Background tasks', finished.filter(j => j.type === 'bash')]];
@@ -4065,8 +4199,8 @@
     const finBody = finKind === 'all'
       ? (bothKinds ? finKinds.map(([, label, list]) => `<div class="side-label finished-kind">${label} <span>${list.length}</span></div>${finList(list)}`).join('') : finList(finished))
       : finList(finKinds.find(([k]) => k === finKind)[2]);
-    setIfChanged(el, `<div class="side-head"><div class="side-tabs" role="group" aria-label="Session panel"><button type="button" class="${tab === 'plan' ? 'on' : ''}" aria-pressed="${tab === 'plan'}" data-act="sideTab" data-tab="plan" ${total ? '' : 'disabled'}>Plan${total ? ` <small>${done}/${total}</small>` : ''}</button><button type="button" class="${tab === 'activity' ? 'on' : ''}" aria-pressed="${tab === 'activity'}" data-act="sideTab" data-tab="activity">Activity${running.length ? ` <small>${running.length}</small>` : ''}</button></div><button class="btn sm ghost" data-act="closeSide" aria-label="Close panel">✕</button></div>
-      ${tab === 'plan' ? `<div class="side-plan"><div class="side-plan-progress"><span>${done} of ${total} complete</span><progress value="${done}" max="${total}"></progress></div>${planPhases(s, current().kind === 'session')}${current().kind === 'session' ? '<button class="btn sm ghost todo-clear" data-act="clearTodos">Clear task plan</button>' : ''}</div>` :
+    setIfChanged(el, `<div class="side-head"><div class="side-tabs" role="group" aria-label="Session panel"><button type="button" class="${tab === 'plan' ? 'on' : ''}" aria-pressed="${tab === 'plan'}" data-act="sideTab" data-tab="plan" ${total ? '' : 'disabled'}>Plan${total ? ` <small>${done}/${total}</small>` : ''}</button><button type="button" class="${tab === 'activity' ? 'on' : ''}" aria-pressed="${tab === 'activity'}" data-act="sideTab" data-tab="activity">Activity${running.length ? ` <small>${running.length}</small>` : ''}</button>${anns ? `<button type="button" class="${tab === 'comments' ? 'on' : ''}" aria-pressed="${tab === 'comments'}" data-act="sideTab" data-tab="comments">Comments <small>${anns}</small></button>` : ''}</div><button class="btn sm ghost" data-act="closeSide" aria-label="Close panel">✕</button></div>
+      ${tab === 'comments' ? annPanel() : tab === 'plan' ? `<div class="side-plan"><div class="side-plan-progress"><span>${done} of ${total} complete</span><progress value="${done}" max="${total}"></progress></div>${planPhases(s, current().kind === 'session')}${current().kind === 'session' ? '<button class="btn sm ghost todo-clear" data-act="clearTodos">Clear task plan</button>' : ''}</div>` :
         `${jobs.length ? `${e?.error ? `<div class="side-sec"><div class="side-empty">Could not read background work: ${esc(e.error)}</div></div>` : ''}<div class="side-sec"><div class="side-label">Running <span>${running.length}</span></div>${running.map(jobCard).join('') || '<div class="side-empty">Nothing running right now.</div>'}</div>
       ${finished.length ? `<details class="side-sec" ${S.finishedOpen ? 'open' : ''} data-finished><summary class="side-label">Finished <span>${finished.length}</span></summary>${finFilter}${finBody}</details>` : ''}` : `<div class="side-sec"><div class="side-empty">${e?.error ? 'Could not read background work: ' + esc(e.error) : 'No background work yet.'}</div></div>`}
       ${advisors.length ? `<div class="side-sec"><div class="side-label">Advisors <span>${advisors.length}</span></div>${advisors.map(x => `<div class="job"><div class="job-top"><b>${esc(x.name === '__advisor' ? 'Default' : x.name.slice('__advisor.'.length))}</b><span class="dur">${esc(ago(x.updatedAt))}</span></div>${x.model ? `<div class="job-sub">${esc(modelName(x.model))}</div>` : ''}<button class="btn sm ghost job-open" data-sub="${esc(x.file)}">Open transcript →</button></div>`).join('')}</div>` : ''}`}`);
@@ -4079,11 +4213,13 @@
     if (!files.size) return '';
     return `<a class="btn sm ghost" href="#/changes/${encodeURIComponent(key)}" title="Review every file this session changed" aria-label="${files.size} ${files.size === 1 ? 'file' : 'files'} changed">± <span class="lbl">${files.size} ${files.size === 1 ? 'file' : 'files'} changed</span></a>`;
   }
+  // The side panel's tab on show: Comments and Plan only while they have something in them.
+  const sideShown = () => S.sideTab === 'comments' && annList().length ? 'comments' : S.sideCounts?.total && S.sideTab === 'plan' ? 'plan' : 'activity';
   function sideButton() {
     const c = S.sideCounts || {};
     if (!c.activity) return '';
     const bits = [c.running ? `<span class="badge live">${c.running} running</span>` : c.jobs ? `${c.jobs} background` : '', c.advisors ? `${c.advisors} advisor${c.advisors === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-    return `<button class="btn sm ghost ${S.sideOpen && (S.sideTab === 'activity' || !c.total) ? 'on' : ''}" data-act="side" title="Background tasks and advisors" aria-label="Background tasks and advisors${bits ? ': ' + bits.replace(/<[^>]+>/g, '') : ''}">⧉ <span class="lbl">${bits}</span></button>`;
+    return `<button class="btn sm ghost ${S.sideOpen && sideShown() === 'activity' ? 'on' : ''}" data-act="side" title="Background tasks and advisors" aria-label="Background tasks and advisors${bits ? ': ' + bits.replace(/<[^>]+>/g, '') : ''}">⧉ <span class="lbl">${bits}</span></button>`;
   }
 
   // ---------- subagent transcript ----------
@@ -4179,7 +4315,7 @@
   const keyName = k => { k = KEY_ALIAS[k] || k; return /^[a-z0-9]$|^f([1-9]|1[0-2])$|^[-=[\]\\;',./`]$/.test(k) || NAMED_KEYS.has(k) ? k : null; };
   const normCombo = s => { const p = s.toLowerCase().split('+').map(x => x.trim()), key = keyName(p.pop() || ''); if (!key || p.some(x => !MODS[x])) return null; const m = new Set(p.map(x => MODS[x])); return m.has('ctrl') || m.has('alt') || m.has('meta') ? [...['ctrl', 'alt', 'shift', 'meta'].filter(x => m.has(x)), key].join('+') : null; };
   // The dashboard's own shortcuts always win, so they can't be saved as composer hotkeys.
-  const RESERVED_KEYS = new Set(['ctrl+p', 'ctrl+shift+p', 'meta+p', 'meta+shift+p', 'alt+shift+p', 'alt+shift+l', 'alt+arrowup', 'alt+arrowdown', 'alt+n', 'alt+shift+n', 'ctrl+shift+e', 'meta+shift+e', 'ctrl+k', 'meta+k', 'alt+j', 'alt+k']);
+  const RESERVED_KEYS = new Set(['ctrl+p', 'ctrl+shift+p', 'meta+p', 'meta+shift+p', 'alt+shift+p', 'alt+shift+l', 'alt+arrowup', 'alt+arrowdown', 'alt+n', 'alt+shift+n', 'ctrl+shift+e', 'meta+shift+e', 'ctrl+shift+a', 'meta+shift+a', 'ctrl+k', 'meta+k', 'alt+j', 'alt+k']);
   // The typed character wins when it is an ASCII letter or digit (AZERTY Ctrl+A stays select-all); otherwise fall back to
   // the physical key, so Option+Q on a Mac ('œ'), Cyrillic layouts and Shift+1 ('!') still match.
   const keyChar = e => { const k = e.key.toLowerCase(); return /^[a-z0-9]$/.test(k) ? k : /^(?:Key|Digit)(.)$/.exec(e.code || '')?.[1].toLowerCase() || k; };
@@ -4923,10 +5059,12 @@
     const lv = s ? cliLiveOfSession(s) : liveOfRow(native);
     renderCliBar(lv);
     if (lv) return;
-    const attachment = attached().length > 0;
+    const attachment = attached().length > 0, anns = annList().length, chip = $('#annChip');
     renderAttachments();
+    // Chat comments waiting for the next send: the chip opens them in the side panel, and Send goes with them alone too.
+    if (chip) { chip.hidden = !anns; setIfChanged(chip, anns ? `<button type="button" class="model-chip ann-chip" data-act="annOpen" title="These go with your next message. Show them">💬 ${esc(plural(anns, '1 comment', 'comments'))}</button>` : ''); }
     let placeholder, hintText, btns, status = '';
-    const has = !!input.value.trim() || !!attachment;
+    const has = !!input.value.trim() || !!attachment || !!anns;
     // While an enhance runs the draft is about to be replaced: nothing can be sent from it. A PDF still being read holds Send too.
     const enhancing = S.enhance.get(S.view), sending = S.sending.has(S.view), busy = sending || !!enhancing || attachLoading(attached());
     const command = /^\/\S/.test(input.value.trim());
@@ -6023,14 +6161,16 @@
   async function send(kind, retryText, retryPdfs) {
     const c = current();
     // A terminal claude has this session: nothing is sent; Take over first.
-    if (c.kind === 'native' ? liveOfRow(S.native.find(n => n.file === c.file) || S.previews.get(c.file)) : cliLiveOfSession(S.store?.sessions.find(x => x.id === c.id))) { openTakeover(); return; }
+    if (viewLive(c)) { openTakeover(); return; }
     const input = $('#input');
     // A retry resends an earlier prompt as-is: the composer draft and staged images stay for the next message.
     const retry = retryText != null, text = retry ? retryText : input?.value.trim();
     const attachment = retry ? [] : attached();
-    if ((!text && !attachment.length && !retryPdfs?.length) || S.sending.has(S.view) || S.enhance.has(S.view)) return;
+    // Chat comments go after the composer text, but never with a slash command (they wait for the next message).
+    const anns = retry || /^\/\S/.test(text) ? [] : [...annList()];
+    if ((!text && !attachment.length && !retryPdfs?.length && !anns.length) || S.sending.has(S.view) || S.enhance.has(S.view)) return;
     if (attachLoading(attachment)) return toast('Wait until the attachments finish loading.');
-    const message = retryPdfs?.length ? [text, retryPdfs.map(pdfRefLine).join('\n')].filter(Boolean).join('\n\n') : text;
+    const message = retryPdfs?.length ? [text, retryPdfs.map(pdfRefLine).join('\n')].filter(Boolean).join('\n\n') : anns.length ? annMessage(text, anns) : text;
     keepSpaceAccept();
     const sendView = S.view;
     S.enhanceFail.delete(sendView); S.enhanceUndo.delete(sendView);
@@ -6069,7 +6209,7 @@
     }
     // Everything below targets c / sendView as captured here: the user may switch views before the request settles.
     const docs = attachment.filter(a => a.pdf).map(({ name, pages, bytes, title }) => ({ name, pages, bytes, title }));
-    const pending = { text, imagePreview: attachment.filter(a => a.image).map(a => a.preview), ...(docs.length || retryPdfs?.length ? { pdfs: docs.length ? docs : retryPdfs } : {}), queued: kind === 'follow_up', at: Date.now() };
+    const pending = { text: anns.length ? message : text, imagePreview: attachment.filter(a => a.image).map(a => a.preview), ...(docs.length || retryPdfs?.length ? { pdfs: docs.length ? docs : retryPdfs } : {}), queued: kind === 'follow_up', at: Date.now() };
     let pendingView = sendView;
     S.sending.set(pendingView, pending);
     if (!retry) { S.attachments = S.attachments.filter(a => a.view !== sendView); input.value = ''; drafts.delete(sendView); autosize(input); }
@@ -6098,6 +6238,7 @@
         if (type === 'follow_up') toast((response.queuedMessages?.length || 0) > (s.queuedMessages?.length || 0) ? 'Queued. Sends when OMP finishes' : 'OMP was already done, so this was sent now');
         await refresh();
       }
+      if (anns.length) annSent(sendView, anns);
     } catch (e) {
       toast(e.message, 'err');
       if (text && !retry) { drafts.set(retryView, text); const target = S.view === retryView ? $('#input') : null; if (target && !target.value) { target.value = text; autosize(target); } }
@@ -8655,6 +8796,13 @@
       if (g) { g.sel = g.sel === cm.dataset.commit ? '' : cm.dataset.commit; S.lastSig = ''; update(); if (g.sel) document.getElementById('commit-detail')?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' }); }
       return;
     }
+    // Chat comments: the comment box and the Comments tab's cards.
+    if (t.closest('[data-ann-cancel]')) { annClose(); return; }
+    const ag = t.closest('[data-ann-go]'), ae = t.closest('[data-ann-edit]'), ad = t.closest('[data-ann-del]');
+    if (ag) { annGo(ag.dataset.annGo); return; }
+    if (ad) { annDelete(ad.dataset.annDel); return; }
+    if (ae) { const n = annList().find(x => x.id === ae.dataset.annEdit); if (n) { S.annEdit = { id: n.id, text: n.text }; update(); $('#tasks')?.querySelector('[data-annedit] textarea')?.focus(); } return; }
+    if (t.closest('[data-ann-editcancel]')) { S.annEdit = null; update(); return; }
     const ne = t.closest('[data-note-edit]'), nd = t.closest('[data-note-del]');
     if (ne || nd) {
       const parent = current().parent, list = notesAll[parent] || [], n = list.find(x => x.id === (ne || nd).dataset[ne ? 'noteEdit' : 'noteDel']);
@@ -9000,9 +9148,13 @@
       else ({ branch: openBranch, editLast, regenerate, handoff: openHandoff, export: exportHtml, stats: showStats, login: openLogin, accounts: openAccounts })[act]();
     }
     else if (act === 'hide') { if (confirm('Remove this session from the panel? The OMP session file is kept, so you can continue it later from history.')) sessionCommand('hide').then(ok => { if (ok) { refreshNative(); location.hash = '#/new'; } }); }
+    else if (act === 'annotate') setAnnotate(!S.annotate);
+    else if (act === 'annOpen') annShowPanel();
+    else if (act === 'annSend') send();
+    else if (act === 'annClear') { const n = annList().length; if (n && confirm(`Delete ${plural(n, 'the comment', 'comments')}?`)) { delete annAll[S.view]; S.annEdit = null; annStore(); update(); } }
     else if (['side', 'openPlan', 'sideTab', 'closeSide'].includes(act)) {
       closeMenu(a.closest('.menu'));
-      const shown = S.sideCounts?.total && S.sideTab === 'plan' ? 'plan' : 'activity';
+      const shown = sideShown();
       S.sideOpen = act === 'closeSide' ? false : act === 'side' && S.sideOpen && shown === 'activity' ? false : true;
       if (act !== 'closeSide') { S.sideTab = act === 'openPlan' ? 'plan' : act === 'sideTab' ? a.dataset.tab : 'activity'; try { localStorage.setItem('omp-side-tab', S.sideTab); } catch {} }
       try { localStorage.setItem('omp-side', S.sideOpen ? '1' : '0'); } catch {}
@@ -9268,6 +9420,7 @@
       ['Plan mode on or off', 'Alt+Shift+P'],
       ['Start or end live voice on the companion computer', 'Alt+Shift+L'],
       ['Live controls focused: mute, microphone, speaker, end call', 'Space, I, O, Esc'],
+      ['Annotate mode on or off', 'Ctrl+Shift+A'],
     ]) + sec('Message box', [
       ['Send (steers a running turn)', 'Enter'],
       ['New line', 'Shift+Enter'],
@@ -9751,6 +9904,26 @@
     e.preventDefault();
     panelInput(panel.dataset.uicustom, `\x1b[200~${text.slice(0, 19000)}\x1b[201~`);
   }, true);
+  // Annotate mode: Mod+Shift+A toggles it where chat comments can be sent. The comment box and a card being edited take
+  // Ctrl/⌘+Enter to save and Escape to discard.
+  document.addEventListener('keydown', e => {
+    if ((/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 'a' : e.code === 'KeyA') && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey) {
+      if (annAllowed()) { e.preventDefault(); setAnnotate(!S.annotate); }
+      return;
+    }
+    const f = e.target.closest?.('[data-annform], [data-annedit]');
+    if (!f) return;
+    const pop = f.hasAttribute('data-annform');
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); pop ? annAdd(f) : annSaveEdit(f); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (pop) annClose(); else { S.annEdit = null; update(); } }
+  }, true);
+  // A selection opens the comment box once it settles: at the pointer's release, or after a pause in selectionchange
+  // (keyboard selections, touch handles). A press outside an empty box closes it; one with text typed stays.
+  document.addEventListener('pointerdown', e => { annDown = true; if (S.annPop && !S.annPop.text.trim() && !e.target.closest?.('#annPop')) annClose(); }, true);
+  document.addEventListener('pointerup', () => { annDown = false; if (S.annotate) annSoon(0); }, true);
+  document.addEventListener('pointercancel', () => { annDown = false; }, true);
+  document.addEventListener('selectionchange', () => { if (S.annotate && !annDown) annSoon(touchUI() ? 600 : 250); });
+  addEventListener('resize', () => annPlace());
   // Review comment box: Ctrl/⌘+Enter saves, Escape discards.
   document.addEventListener('keydown', e => {
     const f = e.target.closest?.('[data-noteform]');
@@ -9778,7 +9951,7 @@
       if (sc.scrollTop < lastTop - 1 && (thumbDown || Date.now() - gestureAt < 1000)) userUpAt = Date.now();
       holdAnchor(sc, true);
       lastTop = sc.scrollTop;
-      scrollStuck = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 48; markPromptRail(); syncReading();
+      scrollStuck = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 48; markPromptRail(); syncReading(); annPlace();
     }
     else if (e.target.classList?.contains('composer-wrap')) { const w = e.target; w._scrolled = w.scrollHeight - w.scrollTop - w.clientHeight > 4; }
     else if (e.target.id === 'input' && ghost) renderGhost();
@@ -9795,6 +9968,8 @@
   document.addEventListener('input', e => {
     if (e.target.id === 'claudeRaw') { S.claudeRaw = e.target.value; return; }
     const t = e.target;
+    if (S.annPop && t.closest?.('[data-annform]')) { S.annPop.text = t.value; return; }
+    if (S.annEdit && t.closest?.('[data-annedit]')) { S.annEdit.text = t.value; return; }
     if (t.id === 'input') {
       // A hand edit makes a restored draft's Redo, and an unapplied offer, stale; Undo of the result itself still applies.
       const u = S.enhanceUndo.get(S.view);
@@ -9944,6 +10119,8 @@
     e.preventDefault();
     const f0 = e.target;
     if (f0.hasAttribute('data-noteform')) { saveNote(f0); return; }
+    if (f0.hasAttribute('data-annform')) { annAdd(f0); return; }
+    if (f0.hasAttribute('data-annedit')) { annSaveEdit(f0); return; }
     // Settings › Codex CLI › MCP servers: a URL adds a streamable HTTP server, anything else a stdio command.
     if (f0.id === 'codexMcpAdd') { const name = f0.elements.name.value.trim(), target = f0.elements.target.value.trim(); if (!name || !target) return; codexMcpChange(/^https?:\/\//i.test(target) ? { action: 'add', name, url: target } : { action: 'add', name, command: target }); return; }
     if (f0.hasAttribute('data-btwform')) { const q = f0.elements.q.value.trim(), c = current(); if (q && c.kind === 'session') askBtw(c.id, q, btwState(c.id).topic || undefined).then(ok => { const i = $('#btwForm input'); if (i) { i.value = ok ? '' : q; if (!ok) i.focus(); } }); return; }

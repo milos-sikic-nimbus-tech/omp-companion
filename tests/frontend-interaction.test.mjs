@@ -25,7 +25,7 @@ async function boot({ hash = '#/s/a', sessions = [], models = { models: [], role
     scrollTo() {}, scrollIntoView() {}, getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }),
     ...extra,
   });
-  for (const id of ['app', 'main', 'list', 'conn', 'input', 'thread', 'topbar', 'newBtn', 'scrim', 'groupBy', 'disconnect', 'search', 'slash', 'scroller', 'tasks', 'chatPlan', 'extras', 'questions', 'queued', 'statusLine', 'modelSlot', 'hint', 'buttons', 'imagePreview', 'toasts', 'promptRail',
+  for (const id of ['app', 'main', 'list', 'conn', 'input', 'thread', 'topbar', 'annChip', 'newBtn', 'scrim', 'groupBy', 'disconnect', 'search', 'slash', 'scroller', 'tasks', 'chatPlan', 'extras', 'questions', 'queued', 'statusLine', 'modelSlot', 'hint', 'buttons', 'imagePreview', 'toasts', 'promptRail',
     'pickerQ', 'pickerProvs', 'pickerThink', 'pickerList', 'pickerQuick', 'pickerFoot', 'pickerClose', 'setList', 'setMeta', 'setNav', 'updateStatus', 'home']) elements.set(id, node(id));
   elements.get('input').tagName = 'TEXTAREA';
   extras.set('[data-act="ompUpdate"]', node());
@@ -74,7 +74,7 @@ async function boot({ hash = '#/s/a', sessions = [], models = { models: [], role
   // Runs the composer-draft saves waiting out their 700 ms debounce.
   const saveDrafts = async () => { for (const t of timers.filter(t => t.ms === 700 && !t.cleared && !t.ran)) { t.ran = true; t.fn(); } await flush(); };
   const draftPosts = () => calls.filter(c => c.url === '/api/draft' && c.body);
-  return { elements, extras, calls, commands, fire, target, act, key, go, node, document, location, storage, winListeners, saveDrafts, draftPosts };
+  return { elements, extras, calls, commands, fire, target, act, key, go, node, document, location, storage, winListeners, saveDrafts, draftPosts, timers };
 }
 const idle = (id, extra = {}) => ({ id, title: id, cwd: '/p', status: 'paused', messages: [], queuedMessages: [], updatedAt: new Date().toISOString(), ...extra });
 const MODELS = { models: ['a', 'b', 'c'].map(x => ({ selector: 'p/' + x, id: x, name: x.toUpperCase(), provider: 'p' })), roles: { default: 'p/a', smol: 'p/b', slow: 'p/c' } };
@@ -338,6 +338,100 @@ test('comments on diff lines go back to the session as one "path:line: note" mes
     assert.equal(d.location.hash, '#/s/a');
     assert.deepEqual(JSON.parse(d.storage.get('omp-review-notes')), {}, 'sent comments are cleared');
   }
+});
+
+// Annotate mode: a session whose chat has a prompt, thinking, a bash call and a reply.
+const chatted = (extra = {}) => idle('a', { status: 'review', messages: [
+  { id: 'u1', role: 'user', text: 'Fix it', at: new Date().toISOString() },
+  { id: 'th1', role: 'thinking', text: 'pondering', at: new Date().toISOString() },
+  { id: 'tl1', role: 'tool', text: 'bash', at: new Date().toISOString(), tool: { name: 'bash', status: 'done', args: '{"command":"npm test"}', result: 'exit code 1' } },
+  { id: 'a1', role: 'assistant', text: 'The answer is 42 because math.', at: new Date().toISOString() },
+], ...extra });
+// Selects `quote` in a chat part: a message (data-key msg:<id>) or an activity row (data-rid), then releases the pointer and
+// runs the comment box's settle timer. live: the selection touches the part still streaming in.
+async function selectChat(d, quote, { key, rid, think = false, live = false }) {
+  const thread = d.elements.get('thread');
+  const { contains, querySelectorAll } = thread;
+  thread.contains = () => true;
+  thread.querySelectorAll = () => live ? [d.node()] : [];
+  const row = rid ? d.node('', { dataset: { rid }, classList: { contains: c => c === 'think' && think } }) : null;
+  const msg = key ? d.node('', { dataset: { key } }) : null;
+  const block = d.node('', { closest: s => ({ '.bubble, .row-body': block, '.row': row, '[data-key]': msg })[s] ?? null });
+  const range = { startContainer: block, endContainer: block, startOffset: 0, getBoundingClientRect: () => ({ left: 10, top: 100, bottom: 120, width: 80 }), intersectsNode: () => live };
+  d.document.getSelection = () => ({ isCollapsed: false, rangeCount: 1, toString: () => quote, getRangeAt: () => range, removeAllRanges() {} });
+  await d.fire('pointerup', {});
+  for (const t of d.timers.filter(t => t.ms === 0 && !t.ran && !t.cleared)) { t.ran = true; t.fn(); }
+  Object.assign(thread, { contains, querySelectorAll });
+  await d.fire('flush', {});
+}
+const annForm = (d, text) => d.node('', { hasAttribute: k => k === 'data-annform', elements: { note: { value: text } } });
+
+test('annotate mode: comments on chat text collect in the Comments tab and go out with the next send, in chat order', async () => {
+  for (const [status, typed, type] of [['review', '', 'prompt'], ['running', 'Please look', 'steer']]) {
+    const d = await boot({ sessions: [chatted({ status })] });
+    await selectChat(d, 'The answer is 42', { key: 'msg:a1' });
+    assert.equal(d.elements.get('annPop'), undefined, 'off, a selection is only a selection');
+
+    await d.fire('click', { target: d.act('annotate') });
+    assert.deepEqual(JSON.parse(d.storage.get('omp-annotate')), { on: true });
+    assert.match(d.elements.get('topbar').innerHTML, /data-act="annotate" aria-pressed="true"/);
+
+    await selectChat(d, 'The answer is 42', { key: 'msg:a1' });
+    assert.match(d.elements.get('annPop').innerHTML, /The answer is 42/);
+    await d.fire('submit', { target: annForm(d, 'why 42?') });
+    assert.equal(d.elements.get('annPop'), undefined, 'saving closes the box');
+    await selectChat(d, 'exit code 1', { rid: 'tl1' });
+    await d.fire('submit', { target: annForm(d, 'flaky?') });
+    await selectChat(d, 'Fix it', { key: 'msg:u1' });
+    await d.fire('submit', { target: annForm(d, '   ') });
+    assert.ok(d.elements.get('annPop'), 'a blank comment is not kept, and its box stays');
+    await d.fire('click', { target: d.target({ '[data-ann-cancel]': d.node() }) });
+
+    let side = d.elements.get('tasks').innerHTML;
+    assert.match(side, /data-tab="comments">Comments <small>2<\/small>/);
+    assert.match(side, /<span class="ann-src">tool output, bash<\/span>exit code 1/);
+    assert.match(d.elements.get('annChip').innerHTML, /💬 2 comments/);
+
+    // Edit the reply's comment; a third one is added and deleted again.
+    const reply = JSON.parse(d.storage.get('omp-annotations'))['session:a'].find(n => n.text === 'why 42?').id;
+    assert.match(side, new RegExp(`data-ann-edit="${reply}"`));
+    await d.fire('click', { target: d.target({ '[data-ann-edit]': d.node('', { dataset: { annEdit: reply } }) }) });
+    await d.fire('submit', { target: d.node('', { hasAttribute: k => k === 'data-annedit', dataset: { annedit: reply }, elements: { note: { value: 'why 42, really?' } } }) });
+    await selectChat(d, 'pondering', { rid: 'th1', think: true });
+    await d.fire('submit', { target: annForm(d, 'drop this') });
+    const extra = JSON.parse(d.storage.get('omp-annotations'))['session:a'].find(n => n.text === 'drop this');
+    assert.equal(extra.src, 'thinking');
+    await d.fire('click', { target: d.target({ '[data-ann-del]': d.node('', { dataset: { annDel: extra.id } }) }) });
+    assert.match(d.elements.get('tasks').innerHTML, /Comments <small>2<\/small>/);
+
+    d.elements.get('input').value = typed;
+    await d.fire('click', { target: d.act(status === 'running' ? 'steer' : 'send') });
+    const sent = d.commands().filter(c => c.type === type).map(c => c.message);
+    assert.deepEqual(sent, [[typed, '## Comments on the chat\n\n1. On (tool output, bash): "exit code 1"\n   > flaky?\n\n2. On: "The answer is 42"\n   > why 42, really?'].filter(Boolean).join('\n\n')]);
+    assert.deepEqual(JSON.parse(d.storage.get('omp-annotations')), {}, 'sent comments are cleared');
+    assert.equal(d.elements.get('annChip').hidden, true);
+    assert.deepEqual(JSON.parse(d.storage.get('omp-annotate')), { on: true }, 'annotate mode stays on');
+  }
+});
+
+test('annotate mode: text still streaming in opens no comment box; a failed send keeps the comments', async () => {
+  const toasts = [];
+  let fail = true;
+  const d = await boot({ sessions: [chatted({ status: 'running' })], routes: { '/sessions/a/command': () => { if (fail) throw new Error('offline'); return {}; } } });
+  d.elements.get('toasts').appendChild = el => toasts.push(el.textContent);
+  await d.fire('click', { target: d.act('annotate') });
+  await selectChat(d, 'The answer', { key: 'msg:a1', live: true });
+  assert.equal(d.elements.get('annPop'), undefined);
+  assert.ok(toasts.includes('Wait for the reply to finish to annotate it.'));
+
+  await selectChat(d, 'exit code 1', { rid: 'tl1' });
+  await d.fire('submit', { target: annForm(d, 'flaky?') });
+  await d.fire('click', { target: d.act('annSend') });
+  assert.equal(JSON.parse(d.storage.get('omp-annotations'))['session:a'].length, 1, 'kept after a failed send');
+  fail = false;
+  await d.fire('click', { target: d.act('annSend') });
+  assert.equal(d.commands().filter(c => c.type === 'steer').at(-1).message, '## Comments on the chat\n\n1. On (tool output, bash): "exit code 1"\n   > flaky?');
+  assert.deepEqual(JSON.parse(d.storage.get('omp-annotations')), {});
 });
 
 test('a file marked Viewed folds until its diff changes again', async () => {
